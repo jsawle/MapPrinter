@@ -1,0 +1,1048 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Poster Tiler · Giant maps for MapMaker</title>
+<meta name="description" content="Print a giant wall or floor map from a classroom printer: frame an area, choose sheets, download a tiled PDF." />
+
+<!-- jsPDF loads first, as a classic script, before the ArcGIS SDK.
+     (The SDK's AMD loader can clash with jsPDF's UMD wrapper; loading jsPDF first avoids it.) -->
+<script src="https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js"></script>
+
+<!-- ArcGIS Maps SDK for JavaScript 5.2, core API only. Programmatic MapView needs the theme CSS. -->
+<link rel="stylesheet" href="https://js.arcgis.com/5.2/esri/themes/light/main.css" />
+<script type="module" src="https://js.arcgis.com/5.2/core.js"></script>
+
+<style>
+  :root {
+    --ink: #17202b; --ink-2: #33404e; --muted: #556170;
+    --paper: #f4f0e6; --card: #fffdf8; --line: #ddd5c3; --line-2: #c9bfa9;
+    --gold: #f5c400; --gold-2: #ffd84a; --gold-ink: #2b2200;
+    --blue: #1b5a8c; --red: #a8231b; --red-bg: #fbe9e7; --amber-bg: #fff4d6; --amber-ink: #5c4300;
+    --ok: #2f6b3a;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --panel: 392px; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font-family: var(--sans); color: var(--ink); background: var(--paper); font-size: 14px; line-height: 1.45; }
+  .sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  .skip { position: absolute; left: 8px; top: -60px; z-index: 100; background: var(--gold); color: var(--gold-ink); padding: 8px 12px; border-radius: 8px; font-weight: 700; }
+  .skip:focus { top: 8px; }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+
+  /* ---------- shell ---------- */
+  #app { display: grid; grid-template-columns: var(--panel) 1fr; grid-template-rows: auto 1fr; grid-template-areas: "head head" "panel map"; height: 100vh; }
+  header.top { grid-area: head; display: flex; align-items: center; gap: 14px; padding: 10px 18px; background: var(--ink); color: #fff; border-bottom: 4px solid var(--gold); }
+  .logo { width: 36px; height: 36px; flex: none; }
+  .brand h1 { font-family: var(--serif); font-size: 22px; font-weight: 700; margin: 0; letter-spacing: .2px; }
+  .brand p { margin: 0; font-size: 12.5px; color: #cfd6de; }
+  .top .spacer { flex: 1; }
+  .badge { font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; background: var(--gold); color: var(--gold-ink); padding: 3px 8px; border-radius: 999px; }
+  .ghost-btn { background: transparent; color: #fff; border: 1px solid #5d6b7a; border-radius: 8px; padding: 7px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+  .ghost-btn:hover { background: #26313e; }
+
+  /* ---------- panel ---------- */
+  #panel { grid-area: panel; overflow-y: auto; padding: 16px 16px 12px; border-right: 1px solid var(--line); }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 14px 16px; margin-bottom: 12px; }
+  .step h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; font-family: var(--serif); font-size: 17.5px; }
+  .num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--gold); font-family: var(--serif); font-size: 15px; font-weight: 700; flex: none; }
+  .hint { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .step .two + fieldset { margin-top: 4px; }
+  legend, .field-label { display: block; font-size: 12.5px; font-weight: 650; color: var(--ink-2); margin: 12px 0 6px; padding: 0; }
+  .step > fieldset:first-of-type > legend { margin-top: 6px; }
+
+  /* basemap cards */
+  .bm-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; max-height: 286px; overflow-y: auto; padding: 2px; }
+  .bm-card { position: relative; display: block; border: 2px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; background: #fff; }
+  .bm-card input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .bm-card img, .bm-card .ph { display: block; width: 100%; aspect-ratio: 200 / 133; object-fit: cover; background: #e9e4d8; }
+  .bm-card span { display: block; padding: 5px 7px 6px; font-size: 12px; font-weight: 600; line-height: 1.25; color: var(--ink-2); }
+  .bm-card:has(input:checked) { border-color: var(--ink); box-shadow: 0 0 0 3px var(--gold); }
+  .bm-card:has(input:checked)::after { content: "✓"; position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; background: var(--gold); color: var(--gold-ink); display: grid; place-items: center; font-weight: 800; font-size: 13px; }
+  .bm-card:has(input:focus-visible) { outline: 3px solid var(--blue); outline-offset: 2px; }
+  .skeleton { border-radius: 10px; aspect-ratio: 200 / 165; background: linear-gradient(90deg, #ebe5d7 25%, #f5f1e7 37%, #ebe5d7 63%); background-size: 400% 100%; animation: shimmer 1.4s ease infinite; }
+  @keyframes shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+
+  /* chips */
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { font: inherit; font-size: 12.5px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); cursor: pointer; }
+  .chip:hover { border-color: var(--ink); color: var(--ink); }
+
+  /* segmented */
+  .seg { display: flex; flex-wrap: wrap; background: #ede7da; border-radius: 9px; padding: 3px; gap: 3px; }
+  .seg label { flex: 1 1 0; position: relative; text-align: center; min-width: 56px; }
+  .seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .seg span { display: block; padding: 7px 6px; border-radius: 7px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+  .seg input:checked + span { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.12), inset 0 -2px 0 var(--gold); }
+  .seg input:focus-visible + span { outline: 3px solid var(--blue); outline-offset: 1px; }
+  .seg small { display: block; font-weight: 500; font-size: 10.5px; color: var(--muted); }
+
+  /* steppers */
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stepper { display: flex; align-items: stretch; border: 1px solid var(--line-2); border-radius: 9px; overflow: hidden; background: #fff; }
+  .stepper button { width: 38px; border: 0; background: #f3eee3; font-size: 18px; font-weight: 700; color: var(--ink); cursor: pointer; }
+  .stepper button:hover { background: #e9e2d2; }
+  .stepper input { width: 100%; min-width: 0; border: 0; text-align: center; font: inherit; font-size: 16px; font-weight: 700; color: var(--ink); -moz-appearance: textfield; }
+  .stepper input::-webkit-outer-spin-button, .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+  /* range */
+  .range-row { display: flex; align-items: center; gap: 10px; }
+  .range-row input[type=range] { flex: 1; accent-color: var(--ink); }
+  .range-row output { min-width: 52px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  details.more { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+  details.more summary { cursor: pointer; font-size: 12.5px; font-weight: 650; color: var(--blue); }
+
+  /* generate */
+  .actions { display: flex; gap: 8px; margin-top: 4px; }
+  .primary { flex: 1; display: inline-flex; justify-content: center; align-items: center; gap: 9px; padding: 13px 14px; border: 0; border-radius: 10px; background: var(--gold); color: var(--gold-ink); font: inherit; font-size: 15.5px; font-weight: 800; cursor: pointer; box-shadow: inset 0 -3px 0 rgba(0,0,0,.14); }
+  .primary:hover { background: var(--gold-2); }
+  .primary:disabled { background: #e4dcc6; color: #6e6656; cursor: not-allowed; box-shadow: none; }
+  .secondary { padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line-2); background: #fff; font: inherit; font-weight: 700; cursor: pointer; color: var(--ink); }
+  .secondary[hidden] { display: none; }
+  .msgs { margin-top: 10px; display: grid; gap: 6px; }
+  .msg { font-size: 12.5px; border-radius: 8px; padding: 8px 10px; }
+  .msg.err { background: var(--red-bg); color: var(--red); border: 1px solid #efc2bd; }
+  .msg.warn { background: var(--amber-bg); color: var(--amber-ink); border: 1px solid #ecd9a0; }
+  .progress { margin-top: 12px; display: none; }
+  .progress.on { display: block; }
+  .progress .bar { height: 10px; background: #e7e0cf; border-radius: 6px; overflow: hidden; }
+  .progress .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ink), #3a5470); transition: width .25s ease; }
+  .progress p { margin: 6px 0 0; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .result { margin-top: 10px; font-size: 13px; }
+  .result a { color: var(--blue); font-weight: 700; }
+
+  .panel-foot { margin: 6px 2px 0; font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--blue); text-decoration: underline; cursor: pointer; }
+
+  /* ---------- map pane ---------- */
+  #mapPane { grid-area: map; position: relative; overflow: hidden; background: #1c2530; }
+  #viewDiv { position: absolute; inset: 0; }
+  #viewDiv:focus-visible { outline: 3px solid var(--gold); outline-offset: -3px; }
+  #frame { position: absolute; pointer-events: none; border: 2px solid #fff; box-shadow: 0 0 0 200vmax rgba(14,20,28,.52), 0 0 0 1px rgba(0,0,0,.4) inset; transition: border-color .2s; }
+  #frame.bad { border-color: #ff6b5e; }
+  #frame svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  #frame .corner { position: absolute; width: 18px; height: 18px; border: 4px solid var(--gold); }
+  #frame .c-tl { left: -6px; top: -6px; border-right: 0; border-bottom: 0; }
+  #frame .c-tr { right: -6px; top: -6px; border-left: 0; border-bottom: 0; }
+  #frame .c-bl { left: -6px; bottom: -6px; border-right: 0; border-top: 0; }
+  #frame .c-br { right: -6px; bottom: -6px; border-left: 0; border-top: 0; }
+  .cell { position: absolute; display: grid; place-items: center; transition: background .25s; }
+  .cell b { font-size: 11px; font-weight: 800; color: var(--ink); background: rgba(255,255,255,.86); padding: 1px 6px; border-radius: 999px; letter-spacing: .3px; }
+  .cell.small b { display: none; }
+  .cell.doing { background: rgba(245,196,0,.38); animation: pulse 1s ease-in-out infinite alternate; }
+  .cell.done { background: rgba(23,32,43,.28); }
+  .cell.done b::after { content: " ✓"; }
+  @keyframes pulse { from { background: rgba(245,196,0,.2); } to { background: rgba(245,196,0,.5); } }
+  #frameMsg { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); max-width: 80%; background: rgba(168,35,27,.94); color: #fff; padding: 10px 14px; border-radius: 10px; font-weight: 650; text-align: center; font-size: 13.5px; display: none; }
+  #frame.bad #frameMsg { display: block; }
+
+  .summary { position: absolute; left: 16px; top: 14px; display: flex; gap: 2px; background: rgba(255,253,248,.97); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.25); overflow: hidden; }
+  .summary div { padding: 8px 14px 9px; border-right: 1px solid var(--line); }
+  .summary div:last-child { border-right: 0; }
+  .summary dt { font-size: 10.5px; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); font-weight: 700; }
+  .summary dd { margin: 1px 0 0; font-family: var(--serif); font-size: 18px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+  .summary dd small { font-family: var(--sans); font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .summary dl { margin: 0; }
+
+  .mapctl { position: absolute; right: 16px; top: 14px; display: grid; gap: 1px; background: var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+  .mapctl button { width: 40px; height: 40px; border: 0; background: var(--card); font-size: 20px; font-weight: 700; color: var(--ink); cursor: pointer; }
+  .mapctl button:hover { background: #fff; }
+  .maphint { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); background: rgba(23,32,43,.88); color: #fff; padding: 7px 13px; border-radius: 999px; font-size: 12.5px; white-space: nowrap; pointer-events: none; transition: opacity .4s; }
+  .maphint.hide { opacity: 0; }
+  .loading { position: absolute; inset: 0; display: grid; place-items: center; color: #dfe5ec; font-size: 14px; pointer-events: none; }
+  .fatal { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); max-width: 420px; background: var(--card); color: var(--ink); border-radius: 12px; padding: 18px 20px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+  .fatal h2 { margin: 0 0 6px; font-family: var(--serif); }
+
+  .credit { position: absolute; right: 12px; bottom: 30px; background: rgba(255,253,248,.95); color: var(--ink-2); font-size: 11.5px; font-weight: 600; padding: 5px 9px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+
+  /* off-screen render surface */
+  #renderHost { position: fixed; left: -100000px; top: 0; opacity: 0; pointer-events: none; }
+
+  /* about dialog */
+  dialog { border: 0; border-radius: 14px; padding: 0; max-width: 560px; width: calc(100% - 32px); color: var(--ink); box-shadow: 0 20px 50px rgba(0,0,0,.35); }
+  dialog::backdrop { background: rgba(14,20,28,.55); }
+  .dlg { padding: 20px 22px 18px; }
+  .dlg h2 { font-family: var(--serif); margin: 0 0 6px; font-size: 22px; }
+  .dlg table { width: 100%; border-collapse: collapse; margin: 10px 0 12px; font-size: 13px; }
+  .dlg th, .dlg td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .dlg th { font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+  .dlg ul { padding-left: 18px; margin: 6px 0 12px; font-size: 13px; }
+  .dlg .row-end { display: flex; justify-content: flex-end; }
+
+  @media (max-width: 900px) {
+    #app { grid-template-columns: 1fr; grid-template-rows: auto 58vh auto; grid-template-areas: "head" "map" "panel"; height: auto; min-height: 100vh; }
+    #panel { border-right: 0; overflow: visible; }
+    .brand p { display: none; }
+    .summary { left: 8px; top: 8px; right: 64px; flex-wrap: wrap; }
+    .summary div { padding: 6px 10px; }
+    .summary dd { font-size: 15px; }
+    .mapctl { right: 8px; top: 8px; }
+    .maphint { display: none; }
+    .about-long { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#panel">Skip to poster settings</a>
+<div id="app">
+  <header class="top">
+    <svg class="logo" viewBox="0 0 36 36" aria-hidden="true">
+      <rect x="1" y="1" width="34" height="34" rx="7" fill="#f5c400"/>
+      <g fill="#17202b"><rect x="6" y="7" width="7.5" height="10" rx="1"/><rect x="14.5" y="7" width="7.5" height="10" rx="1"/><rect x="23" y="7" width="7.5" height="10" rx="1"/>
+      <rect x="6" y="19" width="7.5" height="10" rx="1"/><rect x="14.5" y="19" width="7.5" height="10" rx="1"/><rect x="23" y="19" width="7.5" height="10" rx="1"/></g>
+    </svg>
+    <div class="brand">
+      <h1>Poster Tiler</h1>
+      <p>Print a giant wall or floor map from an ordinary classroom printer</p>
+    </div>
+    <span class="badge">Lab</span>
+    <span class="spacer"></span>
+    <button class="ghost-btn" id="aboutBtn" type="button">About<span class="about-long"> &amp; versions</span></button>
+  </header>
+
+  <main id="panel" aria-label="Poster settings">
+    <form id="form" onsubmit="return false">
+    <fieldset id="controls">
+
+      <section class="step" aria-labelledby="s1">
+        <h2 id="s1"><span class="num" aria-hidden="true">1</span>Choose a map style</h2>
+        <p class="hint">Basemaps from the MapMaker basemap group.</p>
+        <div id="bmGrid" class="bm-grid" role="radiogroup" aria-labelledby="s1" aria-busy="true">
+          <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+        </div>
+      </section>
+
+      <section class="step" aria-labelledby="s2">
+        <h2 id="s2"><span class="num" aria-hidden="true">2</span>Frame your area</h2>
+        <p class="hint">Move and zoom the map so the area you want sits inside the white frame. Or jump to:</p>
+        <div class="chips" id="presets" role="group" aria-label="Quick frames"></div>
+      </section>
+
+      <section class="step" aria-labelledby="s3">
+        <h2 id="s3"><span class="num" aria-hidden="true">3</span>Size your poster</h2>
+        <div class="two">
+          <div>
+            <label class="field-label" for="cols">Sheets across</label>
+            <div class="stepper">
+              <button type="button" data-step="-1" data-for="cols" aria-label="Fewer sheets across">&minus;</button>
+              <input id="cols" type="number" inputmode="numeric" min="1" max="12" value="4" />
+              <button type="button" data-step="1" data-for="cols" aria-label="More sheets across">+</button>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="rows">Sheets down</label>
+            <div class="stepper">
+              <button type="button" data-step="-1" data-for="rows" aria-label="Fewer sheets down">&minus;</button>
+              <input id="rows" type="number" inputmode="numeric" min="1" max="12" value="3" />
+              <button type="button" data-step="1" data-for="rows" aria-label="More sheets down">+</button>
+            </div>
+          </div>
+        </div>
+        <fieldset>
+          <legend>Paper</legend>
+          <div class="seg">
+            <label><input type="radio" name="paper" value="A4" /><span>A4</span></label>
+            <label><input type="radio" name="paper" value="A3" /><span>A3</span></label>
+            <label><input type="radio" name="paper" value="LETTER" /><span>Letter</span></label>
+            <label><input type="radio" name="paper" value="TABLOID" /><span>Tabloid</span></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Sheet orientation</legend>
+          <div class="seg">
+            <label><input type="radio" name="orient" value="portrait" /><span>Portrait</span></label>
+            <label><input type="radio" name="orient" value="landscape" checked /><span>Landscape</span></label>
+          </div>
+        </fieldset>
+      </section>
+
+      <section class="step" aria-labelledby="s4">
+        <h2 id="s4"><span class="num" aria-hidden="true">4</span>Print settings</h2>
+        <fieldset>
+          <legend>Place-name size on the poster</legend>
+          <div class="seg">
+            <label><input type="radio" name="labels" value="1" /><span>Normal<small>like screen</small></span></label>
+            <label><input type="radio" name="labels" value="1.5" checked /><span>Large<small>×1.5</small></span></label>
+            <label><input type="radio" name="labels" value="2" /><span>Extra large<small>×2</small></span></label>
+            <label><input type="radio" name="labels" value="3" /><span>Huge<small>×3</small></span></label>
+          </div>
+        </fieldset>
+        <p class="hint" style="margin-top:6px">Bigger names are easier to read from across a room, but each sheet shows less detail.</p>
+        <details class="more">
+          <summary>More print options</summary>
+          <fieldset>
+            <legend>Print sharpness</legend>
+            <div class="seg">
+              <label><input type="radio" name="dpi" value="150" /><span>Draft<small>150 dpi</small></span></label>
+              <label><input type="radio" name="dpi" value="200" checked /><span>Standard<small>200 dpi</small></span></label>
+              <label><input type="radio" name="dpi" value="300" /><span>Fine<small>300 dpi</small></span></label>
+            </div>
+          </fieldset>
+          <label class="field-label" for="overlap">Overlap between sheets</label>
+          <div class="range-row">
+            <input id="overlap" type="range" min="12" max="30" step="1" value="16" aria-describedby="overlapHint" />
+            <output id="overlapOut" for="overlap">16 mm</output>
+          </div>
+          <p class="hint" id="overlapHint" style="margin-top:4px">Covers the strip most printers can't print at the edge, and gives room to glue.</p>
+        </details>
+      </section>
+
+    </fieldset>
+    </form>
+
+    <section class="step" aria-labelledby="s5">
+      <h2 id="s5"><span class="num" aria-hidden="true">5</span>Make the PDF</h2>
+      <div class="actions">
+        <button id="go" class="primary" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3v10.6l3.3-3.3 1.4 1.4L12 16.4l-4.7-4.7 1.4-1.4L11 13.6V3h1zM5 18h14v2H5z"/></svg>
+          <span id="goLabel">Generate poster PDF</span>
+        </button>
+        <button id="cancel" class="secondary" type="button" hidden>Cancel</button>
+      </div>
+      <div id="msgs" class="msgs" aria-live="polite"></div>
+      <div id="progress" class="progress">
+        <div class="bar" role="progressbar" id="pbar" aria-label="Poster progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="pfill"></i></div>
+        <p id="ptext"></p>
+      </div>
+      <div id="result" class="result"></div>
+      <div id="live" class="sr-only" aria-live="polite"></div>
+    </section>
+
+    <div class="panel-foot">
+      <span id="verLine"></span>
+      <button class="linkish" type="button" id="aboutLink">About</button>
+    </div>
+  </main>
+
+  <section id="mapPane" aria-label="Map preview">
+    <div id="viewDiv" aria-label="Map. Drag or use the arrow keys to move it; scroll, pinch or use plus and minus to zoom."></div>
+    <div id="loading" class="loading">Loading map…</div>
+    <div id="frame" aria-hidden="true">
+      <svg id="gridSvg"></svg>
+      <div id="cells"></div>
+      <span class="corner c-tl"></span><span class="corner c-tr"></span><span class="corner c-bl"></span><span class="corner c-br"></span>
+      <div id="frameMsg"></div>
+    </div>
+    <dl class="summary" id="summary" aria-live="off">
+      <div><dt>Sheets</dt><dd id="sumSheets">–</dd></div>
+      <div><dt>Finished size</dt><dd id="sumSize">–</dd></div>
+      <div><dt>Scale</dt><dd id="sumScale">–</dd></div>
+    </dl>
+    <div class="mapctl">
+      <button type="button" id="zin" aria-label="Zoom in">+</button>
+      <button type="button" id="zout" aria-label="Zoom out">&minus;</button>
+    </div>
+    <div class="maphint" id="maphint">Drag the map to frame your poster</div>
+    <div class="credit">Created by Jason Sawle</div>
+  </section>
+</div>
+
+<div id="renderHost" aria-hidden="true"></div>
+
+<dialog id="about" aria-labelledby="aboutTitle">
+  <div class="dlg">
+    <h2 id="aboutTitle">About Poster Tiler</h2>
+    <p style="margin:0;font-size:13.5px">Frame an area of a MapMaker basemap and turn it into a tiled PDF that prints on A4, A3, Letter or Tabloid sheets. Each sheet is drawn separately at print resolution in your browser, so nothing is uploaded anywhere.</p>
+    <table>
+      <thead><tr><th scope="col">Part</th><th scope="col">Version</th><th scope="col">What it does</th></tr></thead>
+      <tbody id="verTable"></tbody>
+    </table>
+    <strong style="font-size:13px">New in 2.0.0</strong>
+    <ul>
+      <li>Place names print at a readable size, whatever the print sharpness.</li>
+      <li>Scale is corrected for latitude.</li>
+      <li>The frame stops you printing the world twice.</li>
+      <li>Cut and glue marks sit where printers can print them; sheets are labelled A1, A2…</li>
+      <li>Sheets that don't finish loading are retried and reported.</li>
+      <li>Map credits print on the poster and the assembly guide.</li>
+      <li>Sheet limits, a Cancel button, a live sheet grid on the map, and Letter/Tabloid paper.</li>
+      <li>Keyboard and screen-reader support, and a layout that works on tablets and phones.</li>
+    </ul>
+    <div class="row-end"><button class="secondary" type="button" id="aboutClose">Close</button></div>
+  </div>
+</dialog>
+
+<!-- ============================================================
+     CORE: pure layout maths and PDF drawing. No ArcGIS here, so
+     it can be tested on its own.
+     ============================================================ -->
+<script id="core">
+const PosterCore = (() => {
+  const VERSIONS = {
+    app: "2.0.0",
+    layout: "2.0",    // frame, sheet grid, scale maths
+    renderer: "2.0",  // per-sheet capture, label scaling, retries
+    pdf: "2.0"        // sheet marks, labels, credits, assembly guide
+  };
+  const LIBS = { arcgis: "5.2", jspdf: "4.2.1" };
+
+  // Paper sizes in mm [short, long]
+  const PAPER = {
+    A4: { s: 210, l: 297, name: "A4" },
+    A3: { s: 297, l: 420, name: "A3" },
+    LETTER: { s: 215.9, l: 279.4, name: "Letter" },
+    TABLOID: { s: 279.4, l: 431.8, name: "Tabloid" }
+  };
+  const R = 6378137;                         // Web Mercator sphere radius (m)
+  const MERC_MAX = Math.PI * R;              // 20037508.34 m
+  const WORLD_W = 2 * MERC_MAX;              // one world, edge to edge
+  const LIMITS = { maxCols: 12, maxRows: 12, maxSheets: 64, minOverlap: 12, maxOverlap: 30,
+                   maxMegapixels: 520, slowMegapixels: 220 };
+  const CSS_DPI = 96;                        // map labels are sized for 96 px per inch
+
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+  function sheetMM(paper, orient) {
+    const p = PAPER[paper] || PAPER.A4;
+    return orient === "landscape" ? { w: p.l, h: p.s } : { w: p.s, h: p.l };
+  }
+
+  // Everything that depends on the settings but not on the map position.
+  function layout(o) {
+    const cols = clamp(Math.round(+o.cols || 1), 1, LIMITS.maxCols);
+    const rows = clamp(Math.round(+o.rows || 1), 1, LIMITS.maxRows);
+    const overlap = clamp(+o.overlap || LIMITS.minOverlap, LIMITS.minOverlap, LIMITS.maxOverlap);
+    const dpi = [150, 200, 300].includes(+o.dpi) ? +o.dpi : 200;
+    const labelScale = clamp(+o.labelScale || 1, 1, 3);
+    const sheet = sheetMM(o.paper, o.orient);
+    const stepX = sheet.w - overlap, stepY = sheet.h - overlap;
+    const posterW = cols * stepX + overlap;          // paper mm, end to end
+    const posterH = rows * stepY + overlap;
+    // Output pixels per sheet (true print resolution)
+    const outW = Math.round(sheet.w / 25.4 * dpi), outH = Math.round(sheet.h / 25.4 * dpi);
+    // Render surface in CSS px. Labels are drawn at a fixed CSS px size, so a
+    // smaller surface scaled up to outW means bigger printed labels.
+    const cssW = Math.round(sheet.w / 25.4 * CSS_DPI / labelScale);
+    const cssH = Math.round(sheet.h / 25.4 * CSS_DPI / labelScale);
+    const sheets = cols * rows;
+    const megapixels = sheets * outW * outH / 1e6;
+    return { cols, rows, overlap, dpi, labelScale, paper: o.paper, orient: o.orient, sheet,
+             stepX, stepY, posterW, posterH, outW, outH, cssW, cssH, sheets, megapixels,
+             estMB: Math.round(megapixels * 0.22), pixelRatio: outW / cssW };
+  }
+
+  // Lock the frame's map extent to the poster's aspect ratio.
+  function placed(L, ext) {
+    const mPerMM = (ext.xmax - ext.xmin) / L.posterW;   // map metres per paper mm
+    const ymax = ext.ymax, ymin = ymax - L.posterH * mPerMM;
+    return { xmin: ext.xmin, xmax: ext.xmax, ymin, ymax, mPerMM };
+  }
+
+  // Map extent covered by one sheet (r, c), with the full overlap included.
+  function tileExtent(L, P, r, c) {
+    const xmin = P.xmin + c * L.stepX * P.mPerMM;
+    const ymax = P.ymax - r * L.stepY * P.mPerMM;
+    return shiftIntoWorld({ xmin, xmax: xmin + L.sheet.w * P.mPerMM, ymin: ymax - L.sheet.h * P.mPerMM, ymax });
+  }
+  // Keep the centre inside one world so the view never has to wrap far.
+  function shiftIntoWorld(e) {
+    const cx = (e.xmin + e.xmax) / 2;
+    const k = Math.round(cx / WORLD_W);
+    if (!k) return e;
+    return { xmin: e.xmin - k * WORLD_W, xmax: e.xmax - k * WORLD_W, ymin: e.ymin, ymax: e.ymax };
+  }
+
+  const latFromY = (y) => Math.atan(Math.sinh(y / R)) * 180 / Math.PI;
+  const yFromLat = (lat) => R * Math.log(Math.tan(Math.PI / 4 + (clamp(lat, -85, 85) * Math.PI / 180) / 2));
+  const xFromLon = (lon) => R * lon * Math.PI / 180;
+
+  // True scale (1:N) at a latitude. Web Mercator stretches by 1/cos(lat).
+  const trueScale = (mPerMM, lat) => mPerMM * 1000 * Math.cos(lat * Math.PI / 180);
+
+  function scaleInfo(P) {
+    const yc = (P.ymin + P.ymax) / 2;
+    const latC = latFromY(clamp(yc, -MERC_MAX, MERC_MAX));
+    const latTop = latFromY(clamp(P.ymax, -MERC_MAX, MERC_MAX));
+    const latBot = latFromY(clamp(P.ymin, -MERC_MAX, MERC_MAX));
+    const nearest = (latBot <= 0 && latTop >= 0) ? 0 : Math.min(Math.abs(latBot), Math.abs(latTop));
+    const furthest = Math.max(Math.abs(latBot), Math.abs(latTop));
+    const sCentre = trueScale(P.mPerMM, latC);
+    const sMax = trueScale(P.mPerMM, nearest);      // smallest-scale (largest N) part
+    const sMin = trueScale(P.mPerMM, furthest);
+    return { latC, sCentre, sMin, sMax, varies: sMax / Math.max(sMin, 1) > 1.25 };
+  }
+
+  function roundScale(n) {
+    if (n < 1000) return Math.round(n);
+    const p = Math.pow(10, Math.floor(Math.log10(n)) - 1);   // 2 significant figures
+    return Math.round(n / p) * p;
+  }
+  const fmtInt = (n) => Math.round(n).toLocaleString("en-US");
+  function fmtScale(n) { return "1:" + fmtInt(roundScale(n)); }
+  function fmtScaleShort(n) {
+    const r = roundScale(n);
+    if (r >= 1e6) return "1:" + (+(r / 1e6).toFixed(1)) + "M";
+    if (r >= 1e4) return "1:" + Math.round(r / 1e3) + "k";
+    return "1:" + fmtInt(r);
+  }
+  const latLabel = (lat) => Math.abs(Math.round(lat)) + "°" + (lat >= 0 ? "N" : "S");
+  function fmtSize(wmm, hmm) {
+    const cm = `${Math.round(wmm / 10)} × ${Math.round(hmm / 10)} cm`;
+    const inch = `${Math.round(wmm / 25.4)} × ${Math.round(hmm / 25.4)} in`;
+    return { cm, inch };
+  }
+
+  function check(L, P) {
+    const errors = [], warnings = [];
+    const width = P.xmax - P.xmin;
+    if (width > WORLD_W * 1.001) errors.push("The frame shows more than one world, so places would print twice. Zoom in a little.");
+    if (P.ymax > MERC_MAX * 1.001 || P.ymin < -MERC_MAX * 1.001) warnings.push("The frame goes past the top or bottom of the map, which will print blank.");
+    if (L.sheets > LIMITS.maxSheets) errors.push(`That's ${L.sheets} sheets. The limit is ${LIMITS.maxSheets}; use fewer sheets or bigger paper.`);
+    if (L.megapixels > LIMITS.maxMegapixels) errors.push(`This poster is too big for a browser to build (${fmtInt(L.megapixels)} megapixels). Lower the print sharpness or use fewer sheets.`);
+    else if (L.megapixels > LIMITS.slowMegapixels) warnings.push(`Large job (about ${L.estMB} MB). It may be slow or fail on a Chromebook; Standard or Draft sharpness is lighter.`);
+    return { errors, warnings };
+  }
+
+  const rowLetter = (r) => String.fromCharCode(65 + r);
+  const sheetName = (r, c) => rowLetter(r) + (c + 1);
+
+  // Where the joins fall on the finished poster (paper mm from the top-left).
+  // Sheet c+1 is cut at overlap/2 from its left edge and laid over sheet c.
+  function seams(L) {
+    const xs = [], ys = [];
+    for (let c = 1; c < L.cols; c++) xs.push(c * L.stepX + L.overlap / 2);
+    for (let r = 1; r < L.rows; r++) ys.push(r * L.stepY + L.overlap / 2);
+    return { xs, ys };
+  }
+  // Visible cell of each sheet on the finished poster, as fractions 0..1.
+  function cells(L) {
+    const { xs, ys } = seams(L);
+    const X = [0, ...xs, L.posterW], Y = [0, ...ys, L.posterH], out = [];
+    for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++)
+      out.push({ r, c, name: sheetName(r, c), x: X[c] / L.posterW, y: Y[r] / L.posterH,
+                 w: (X[c + 1] - X[c]) / L.posterW, h: (Y[r + 1] - Y[r]) / L.posterH });
+    return out;
+  }
+
+  /* ------------------------- PDF drawing ------------------------- */
+  const INK = [23, 32, 43], MUTED = [85, 97, 112], GOLD = [245, 196, 0];
+
+  function pill(doc, x, y, w, h) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(x, y, w, h, Math.min(1.6, h / 2), Math.min(1.6, h / 2), "F");
+  }
+
+  // Marks on each sheet:
+  //   dashed line at overlap/2 on the TOP and LEFT edges = cut here
+  //   thin solid line at overlap/2 in from the RIGHT and BOTTOM = line the next sheet's cut edge up here
+  //   label in the top strip (which gets cut off), or just inside the map if the strip is too thin
+  function decorateSheet(doc, L, r, c) {
+    const { w, h } = L.sheet, half = L.overlap / 2;
+    const both = (fn) => {           // white underlay so marks show on dark and light maps
+      doc.setDrawColor(255, 255, 255); doc.setLineWidth(0.7); fn();
+      doc.setDrawColor(...INK); doc.setLineWidth(0.25); fn();
+    };
+    doc.setLineDashPattern([], 0);
+    if (c < L.cols - 1) both(() => doc.line(w - half, 0, w - half, h));
+    if (r < L.rows - 1) both(() => doc.line(0, h - half, w, h - half));
+    doc.setLineDashPattern([2.2, 1.6], 0);
+    if (c > 0) both(() => doc.line(half, 0, half, h));
+    if (r > 0) both(() => doc.line(0, half, w, half));
+    doc.setLineDashPattern([], 0);
+
+    const name = sheetName(r, c);
+    const note = (r === 0 && c === 0) ? "Start here · no cutting"
+      : `Cut the dashed line${r > 0 && c > 0 ? "s" : ""} · glue onto ${[r > 0 ? sheetName(r - 1, c) : null, c > 0 ? sheetName(r, c - 1) : null].filter(Boolean).join(" and ")}`;
+    const x = Math.max(half, 6) + 4;
+    const inStrip = half >= 7;
+    const base = inStrip ? half - 1.9 : half + 5.5;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9);
+    const nw = doc.getTextWidth(name);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6.5);
+    const tw = doc.getTextWidth(note);
+    pill(doc, x - 1.5, base - 3.6, nw + tw + 6, 4.8);
+    doc.setTextColor(...INK);
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.text(name, x, base);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6.5); doc.setTextColor(...MUTED);
+    doc.text(note, x + nw + 2.5, base);
+    doc.setTextColor(...INK);
+  }
+
+  // Credits on the bottom-right sheet, clear of the unprintable edge.
+  function drawSheetCredits(doc, L, text) {
+    if (!text) return;
+    const { w, h } = L.sheet, inset = Math.max(8, L.overlap / 2 + 2);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6);
+    const maxW = Math.min(120, w - 40);
+    const lines = doc.splitTextToSize(text, maxW).slice(0, 4);
+    const lw = Math.max(...lines.map(s => doc.getTextWidth(s)));
+    const lh = 2.5, bh = lines.length * lh + 2;
+    pill(doc, w - inset - lw - 3, h - inset - bh, lw + 3, bh);
+    doc.setTextColor(...MUTED);
+    lines.forEach((s, i) => doc.text(s, w - inset - 1.5, h - inset - bh + 1 + lh * (i + 1) - 0.5, { align: "right" }));
+    doc.setTextColor(...INK);
+  }
+
+  // Page 1: picture of the poster with the sheet grid, steps, facts, credits.
+  function drawGuide(doc, L, info) {
+    const W = L.sheet.w, H = L.sheet.h, m = 14;
+    const landscape = W > H;
+    let y = m + 6;
+    doc.setTextColor(...INK);
+    doc.setFont("times", "bold"); doc.setFontSize(20);
+    doc.text("How to put your poster together", m, y);
+    y += 6.5;
+    const size = fmtSize(L.posterW, L.posterH);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...MUTED);
+    const sub = doc.splitTextToSize(`${info.title || "Map poster"}  ·  ${L.cols} × ${L.rows} = ${L.sheets} sheets of ${PAPER[L.paper].name}  ·  finished size ${size.cm} (${size.inch})`, W - 2 * m).slice(0, 2);
+    doc.text(sub, m, y);
+    y += 4 * sub.length + 1;
+
+    // Preview box: left column in landscape, full width in portrait
+    const colW = landscape ? (W - 2 * m) * 0.56 : W - 2 * m;
+    const boxH = landscape ? H - y - m - 12 : Math.min((H - y - m) * 0.48, colW);
+    const a = L.posterW / L.posterH;
+    let pw = colW, ph = colW / a;
+    if (ph > boxH) { ph = boxH; pw = boxH * a; }
+    const px = m, py = y + 2;
+    doc.setFillColor(238, 233, 222); doc.rect(px, py, pw, ph, "F");
+    if (info.preview) { try { doc.addImage(info.preview, "JPEG", px, py, pw, ph); } catch (e) { /* preview is optional */ } }
+    doc.setDrawColor(255, 255, 255); doc.setLineWidth(0.5);
+    const { xs, ys } = seams(L);
+    xs.forEach(v => doc.line(px + v / L.posterW * pw, py, px + v / L.posterW * pw, py + ph));
+    ys.forEach(v => doc.line(px, py + v / L.posterH * ph, px + pw, py + v / L.posterH * ph));
+    doc.setDrawColor(...INK); doc.setLineWidth(0.4); doc.rect(px, py, pw, ph);
+    const cellList = cells(L);
+    const minCell = Math.min(...cellList.map(k => Math.min(k.w * pw, k.h * ph)));
+    if (minCell >= 6) {
+      const fs = clamp(minCell * 0.9, 6, 11);
+      doc.setFont("helvetica", "bold"); doc.setFontSize(fs);
+      cellList.forEach(k => {
+        const cx = px + (k.x + k.w / 2) * pw, cy = py + (k.y + k.h / 2) * ph;
+        const tw = doc.getTextWidth(k.name), th = fs * 0.3528;
+        pill(doc, cx - tw / 2 - 1.4, cy - th * 0.75 - 1, tw + 2.8, th + 1.6);
+        doc.setTextColor(...INK); doc.text(k.name, cx, cy + th * 0.3, { align: "center" });
+      });
+    }
+
+    // Steps
+    let sx = landscape ? m + colW + 8 : m;
+    let sy = landscape ? py + 3 : py + ph + 9;
+    const sw = landscape ? W - sx - m : W - 2 * m;
+    const steps = [
+      `Print pages 2 to ${L.sheets + 1} at 100% or "Actual size". Don't use "Fit to page", or the sheets won't line up.`,
+      `Lay the sheets out face up: rows A, B, C… from top to bottom and columns 1, 2, 3… from left to right. Each sheet's name is printed near its top-left corner.`,
+      `Cut along the dashed lines. They're on the top and left edges of most sheets; sheet A1 has none.`,
+      `Starting from A1, lay each sheet over its neighbours above and to the left. Line the cut edge up with the thin solid line and match the map, then glue or tape from the back.`
+    ];
+    doc.setFontSize(9.5);
+    steps.forEach((t, i) => {
+      doc.setFillColor(...GOLD); doc.circle(sx + 2.6, sy - 1.1, 2.6, "F");
+      doc.setFont("helvetica", "bold"); doc.setTextColor(...INK); doc.text(String(i + 1), sx + 2.6, sy, { align: "center" });
+      doc.setFont("helvetica", "normal");
+      const lines = doc.splitTextToSize(t, sw - 8);
+      doc.text(lines, sx + 8, sy);
+      sy += lines.length * 4.1 + 2.6;
+    });
+
+    // Facts
+    sy += 2;
+    const s = info.scale;
+    const facts = [
+      ["Grid", `${L.cols} across × ${L.rows} down, ${PAPER[L.paper].name} ${L.orient}`],
+      ["Finished size", `${size.cm} (${size.inch})`],
+      ["Scale", s ? (s.varies ? `${fmtScale(s.sCentre)} at ${latLabel(s.latC)}; it varies across the map (${fmtScale(s.sMin)} to ${fmtScale(s.sMax)})` : `${fmtScale(s.sCentre)} at ${latLabel(s.latC)}`) : "n/a"],
+      ["Overlap", `${L.overlap} mm (cut ${L.overlap / 2} mm in from the edge)`],
+      ["Print sharpness", `${L.dpi} dpi, place names ×${L.labelScale}`]
+    ];
+    doc.setFontSize(8.5);
+    facts.forEach(([k, v]) => {
+      doc.setFont("helvetica", "bold"); doc.setTextColor(...INK); doc.text(k, sx, sy);
+      doc.setFont("helvetica", "normal"); doc.setTextColor(...MUTED);
+      const lines = doc.splitTextToSize(v, sw - 30);
+      doc.text(lines, sx + 30, sy);
+      sy += lines.length * 3.6 + 1.2;
+    });
+
+    // Credits and footer, pinned to the bottom
+    doc.setFontSize(7); doc.setTextColor(...MUTED);
+    const foot = `MapMaker Poster Tiler ${VERSIONS.app}  ·  layout ${VERSIONS.layout}  ·  renderer ${VERSIONS.renderer}  ·  PDF ${VERSIONS.pdf}`;
+    doc.text(foot, m, H - m + 3);
+    if (info.credits) {
+      const cl = doc.splitTextToSize("Map credits: " + info.credits, W - 2 * m).slice(0, 3);
+      doc.text(cl, m, H - m + 3 - 3.2 * cl.length - 1);
+    }
+    doc.setTextColor(...INK);
+  }
+
+  return { VERSIONS, LIBS, PAPER, LIMITS, WORLD_W, MERC_MAX, layout, placed, tileExtent, shiftIntoWorld,
+           latFromY, yFromLat, xFromLon, trueScale, scaleInfo, fmtScale, fmtScaleShort, fmtSize, latLabel,
+           check, rowLetter, sheetName, seams, cells, sheetMM, decorateSheet, drawSheetCredits, drawGuide };
+})();
+if (typeof window !== "undefined") window.PosterCore = PosterCore;
+if (typeof module !== "undefined") module.exports = PosterCore;
+</script>
+
+<!-- ============================================================
+     APP: ArcGIS view, UI wiring, rendering loop
+     ============================================================ -->
+<script type="module">
+const PC = window.PosterCore;
+const $ = (id) => document.getElementById(id);
+
+/* ---------- CONFIG: the block you normally touch ---------- */
+const CONFIG = {
+  basemapGroupId: "2fdac9fd2eb04f10be1b29ad061a5519",     // MapMaker basemap group
+  defaultBasemapItemId: "",                                 // optional: exact default basemap item id
+  defaultBasemapMatch: /national geographic|nat\s*geo/i,    // otherwise: first title that matches
+  apiKey: "",                                               // only if a basemap won't draw without one
+  stableMs: 900,                                            // a sheet must be idle this long before capture
+  sheetTimeoutMs: 25000                                     // per attempt; one retry
+};
+
+const PRESETS = [
+  ["World", -180, -58, 180, 78], ["Africa", -20, -36, 53, 38], ["Asia", 25, -11, 150, 56],
+  ["Europe", -25, 34, 45, 71], ["North America", -168, 7, -52, 72], ["South America", -83, -56, -33, 13],
+  ["Oceania", 110, -48, 180, 0], ["United States", -125, 24, -66, 50], ["UK & Ireland", -11, 49.8, 2.2, 59]
+];
+
+let busy = false, cancelled = false, lastUrl = null;
+let activeBasemap = null, activeTitle = "", activeCredits = "";
+
+/* ---------- versions in the UI ---------- */
+const V = PC.VERSIONS;
+$("verLine").textContent = `App ${V.app} · Layout ${V.layout} · Renderer ${V.renderer} · PDF ${V.pdf}`;
+$("verTable").innerHTML = [
+  ["App", V.app, "The whole tool"],
+  ["Frame & layout", V.layout, "Poster grid, overlap, finished size, latitude-corrected scale"],
+  ["Sheet renderer", V.renderer, "Draws each sheet at print resolution with place names scaled up; waits for every map tile; retries"],
+  ["PDF assembly", V.pdf, "Cut and glue marks, sheet labels, credits, assembly guide"],
+  ["ArcGIS Maps SDK for JavaScript", PC.LIBS.arcgis, "Map drawing (library)"],
+  ["jsPDF", PC.LIBS.jspdf, "PDF writing (library)"]
+].map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join("");
+const about = $("about");
+$("aboutBtn").onclick = $("aboutLink").onclick = () => about.showModal();
+$("aboutClose").onclick = () => about.close();
+
+/* ---------- default paper by locale ---------- */
+const letterLand = /-(US|CA|MX|PH|CL|CO|VE|CR|GT|SV|DO|PR)$/i.test(navigator.language || "");
+document.querySelector(`input[name=paper][value=${letterLand ? "LETTER" : "A4"}]`).checked = true;
+
+/* ---------- read settings ---------- */
+const radio = (name) => (document.querySelector(`input[name=${name}]:checked`) || {}).value;
+function settings() {
+  return { cols: $("cols").value, rows: $("rows").value, paper: radio("paper"), orient: radio("orient"),
+           dpi: radio("dpi"), labelScale: radio("labels"), overlap: $("overlap").value };
+}
+
+/* ---------- load ArcGIS ---------- */
+function fatal(title, text) {
+  const ld = $("loading"); if (ld) ld.remove();
+  const d = document.createElement("div"); d.className = "fatal"; d.setAttribute("role", "alert");
+  d.innerHTML = `<h2>${title}</h2><p style="margin:0">${text}</p>`;
+  $("mapPane").appendChild(d);
+}
+if (!window.$arcgis) { fatal("The map couldn't load", "The ArcGIS map library didn't load. Check your internet connection, or whether your school network blocks js.arcgis.com, then refresh."); throw new Error("ArcGIS SDK not loaded"); }
+if (!window.jspdf) { fatal("The PDF maker couldn't load", "The jsPDF library didn't load from cdn.jsdelivr.net. Check your connection or network filter, then refresh."); }
+
+const unwrap = (m) => (m && m.default) ? m.default : m;
+const [esriConfig, EsriMap, MapView, Point, Extent, reactiveUtils, Basemap, Portal, Layer] = (await $arcgis.import([
+  "@arcgis/core/config.js", "@arcgis/core/Map.js", "@arcgis/core/views/MapView.js", "@arcgis/core/geometry/Point.js", "@arcgis/core/geometry/Extent.js",
+  "@arcgis/core/core/reactiveUtils.js", "@arcgis/core/Basemap.js", "@arcgis/core/portal/Portal.js", "@arcgis/core/layers/Layer.js"
+])).map(unwrap);
+if (CONFIG.apiKey) esriConfig.apiKey = CONFIG.apiKey;
+
+const map = new EsriMap();
+const view = new MapView({
+  container: "viewDiv", map,
+  spatialReference: { wkid: 102100 },
+  center: [0, 20], zoom: 2,
+  constraints: { snapToZoom: false },
+  ui: { components: ["attribution"] }
+});
+await view.when();
+$("loading").remove();
+
+/* ---------- frame overlay ---------- */
+const pane = $("mapPane"), frameEl = $("frame");
+let L = PC.layout(settings());
+let FR = { x: 0, y: 0, width: 100, height: 100 };
+
+function frameRect() {
+  const pw = pane.clientWidth, ph = pane.clientHeight, small = pw < 640;
+  const pad = small ? { t: 74, r: 14, b: 44, l: 14 } : { t: 92, r: 60, b: 70, l: 60 };
+  const aw = Math.max(80, pw - pad.l - pad.r), ah = Math.max(80, ph - pad.t - pad.b), a = L.posterW / L.posterH;
+  let w = aw, h = aw / a; if (h > ah) { h = ah; w = ah * a; }
+  return { x: Math.round(pad.l + (aw - w) / 2), y: Math.round(pad.t + (ah - h) / 2), width: Math.round(w), height: Math.round(h) };
+}
+
+function drawFrame() {
+  FR = frameRect();
+  Object.assign(frameEl.style, { left: FR.x + "px", top: FR.y + "px", width: FR.width + "px", height: FR.height + "px" });
+  const { xs, ys } = PC.seams(L);
+  $("gridSvg").setAttribute("viewBox", `0 0 ${L.posterW} ${L.posterH}`);
+  $("gridSvg").setAttribute("preserveAspectRatio", "none");
+  $("gridSvg").innerHTML =
+    xs.map(x => `<line x1="${x}" y1="0" x2="${x}" y2="${L.posterH}" />`).join("") +
+    ys.map(y => `<line x1="0" y1="${y}" x2="${L.posterW}" y2="${y}" />`).join("");
+  $("gridSvg").querySelectorAll("line").forEach(l => { l.setAttribute("stroke", "rgba(255,255,255,.9)"); l.setAttribute("stroke-width", "1.5"); l.setAttribute("stroke-dasharray", "6 4"); l.setAttribute("vector-effect", "non-scaling-stroke"); });
+  $("cells").innerHTML = PC.cells(L).map(k => {
+    const small = k.w * FR.width < 34 || k.h * FR.height < 22;
+    return `<div class="cell${small ? " small" : ""}" id="cell-${k.name}" style="left:${k.x * 100}%;top:${k.y * 100}%;width:${k.w * 100}%;height:${k.h * 100}%"><b>${k.name}</b></div>`;
+  }).join("");
+}
+
+// Map extent under the frame, from the view centre and resolution (continuous across the date line)
+function frameExtent() {
+  const res = view.resolution, c = view.center;
+  const xmin = c.x + (FR.x - view.width / 2) * res;
+  const ymax = c.y - (FR.y - view.height / 2) * res;
+  return { xmin, xmax: xmin + FR.width * res, ymin: ymax - FR.height * res, ymax };
+}
+
+/* ---------- live summary + validation ---------- */
+let current = null;
+function refresh() {
+  if (!view.ready || !view.center) return;
+  const P = PC.placed(L, frameExtent());
+  const S = PC.scaleInfo(P);
+  const chk = PC.check(L, P);
+  current = { P, S, chk };
+  const size = PC.fmtSize(L.posterW, L.posterH);
+  $("sumSheets").innerHTML = `${L.cols} × ${L.rows} <small>= ${L.sheets}</small>`;
+  $("sumSize").innerHTML = `${size.cm} <small>${size.inch}</small>`;
+  $("sumScale").innerHTML = `${PC.fmtScaleShort(S.sCentre)} <small>at ${PC.latLabel(S.latC)}${S.varies ? ", varies" : ""}</small>`;
+  const bad = chk.errors.length > 0;
+  frameEl.classList.toggle("bad", bad);
+  $("frameMsg").textContent = bad ? chk.errors[0] : "";
+  if (!busy) {
+    $("go").disabled = bad || !activeBasemap;
+    $("msgs").innerHTML = [...chk.errors.map(t => `<div class="msg err">${t}</div>`), ...chk.warnings.map(t => `<div class="msg warn">${t}</div>`)].join("");
+  }
+}
+let raf = 0;
+const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; refresh(); }); };
+
+function relayout() { L = PC.layout(settings()); drawFrame(); refresh(); }
+reactiveUtils.watch(() => [view.center, view.resolution, view.width, view.height], schedule);
+new ResizeObserver(() => { drawFrame(); schedule(); }).observe(pane);
+
+$("form").addEventListener("input", relayout);
+$("form").addEventListener("change", relayout);
+document.querySelectorAll("[data-step]").forEach(b => b.addEventListener("click", () => {
+  const inp = $(b.dataset.for);
+  inp.value = Math.min(+inp.max, Math.max(+inp.min, (+inp.value || 1) + (+b.dataset.step)));
+  relayout();
+}));
+$("overlap").addEventListener("input", () => { $("overlapOut").textContent = $("overlap").value + " mm"; });
+
+/* ---------- zoom buttons, presets, hint ---------- */
+$("zin").onclick = () => view.goTo({ zoom: view.zoom + 1 });
+$("zout").onclick = () => view.goTo({ zoom: view.zoom - 1 });
+const hideHint = () => $("maphint").classList.add("hide");
+reactiveUtils.whenOnce(() => view.interacting).then(hideHint);
+
+function frameTo(lonMin, latMin, lonMax, latMax, animate = true) {
+  const xmin = PC.xFromLon(lonMin), xmax = PC.xFromLon(lonMax), ymin = PC.yFromLat(latMin), ymax = PC.yFromLat(latMax);
+  const res = Math.max((xmax - xmin) / FR.width, (ymax - ymin) / FR.height);
+  const fcx = FR.x + FR.width / 2, fcy = FR.y + FR.height / 2;
+  const cx = (xmin + xmax) / 2 - (fcx - view.width / 2) * res;
+  const cy = (ymin + ymax) / 2 + (fcy - view.height / 2) * res;
+  return view.goTo({ target: new Point({ x: cx, y: cy, spatialReference: view.spatialReference }),
+                     scale: res * 96 / 0.0254 }, { animate });
+}
+$("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="chip" data-i="${i}">${p[0]}</button>`).join("");
+$("presets").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-i]"); if (!b) return;
+  const p = PRESETS[+b.dataset.i]; hideHint(); frameTo(p[1], p[2], p[3], p[4]);
+});
+
+drawFrame();
+frameTo(...PRESETS[0].slice(1), false).catch(() => {});
+
+/* ---------- basemaps ---------- */
+const stripTags = (s) => (new DOMParser().parseFromString(s || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
+
+async function basemapFromItem(item) {
+  if (item.type === "Web Map") return new Basemap({ portalItem: item });
+  const layer = await Layer.fromPortalItem({ portalItem: item });
+  return new Basemap({ baseLayers: [layer], title: item.title });
+}
+
+async function creditsFor(bm, item) {
+  const parts = [];
+  if (item && item.accessInformation) parts.push(stripTags(item.accessInformation));
+  try {
+    await bm.load();
+    const layers = [...bm.baseLayers.toArray(), ...bm.referenceLayers.toArray()];
+    await Promise.allSettled(layers.map(l => l.load()));
+    layers.forEach(l => {
+      if (l.copyright) parts.push(stripTags(l.copyright));
+      if (l.portalItem && l.portalItem.accessInformation) parts.push(stripTags(l.portalItem.accessInformation));
+    });
+  } catch (e) { /* credits are best effort */ }
+  return [...new Set(parts.filter(Boolean))].join("; ");
+}
+
+async function useBasemap(item) {
+  const bm = await basemapFromItem(item);
+  map.basemap = bm;
+  activeBasemap = bm; activeTitle = item.title;
+  activeCredits = await creditsFor(bm, item);
+  schedule();
+}
+
+async function loadBasemaps() {
+  const grid = $("bmGrid");
+  try {
+    const portal = new Portal(); await portal.load();
+    const groups = await portal.queryGroups({ query: `id:${CONFIG.basemapGroupId}` });
+    const group = groups.results[0];
+    if (!group) throw new Error("Basemap group not found or not public");
+    const res = await group.queryItems({ num: 100, sortField: "title", sortOrder: "asc" });
+    const items = res.results.filter(i => ["Web Map", "Vector Tile Service", "Map Service", "Image Service"].includes(i.type));
+    if (!items.length) throw new Error("No basemaps in the group");
+    grid.innerHTML = items.map((it, i) => `
+      <label class="bm-card"><input type="radio" name="basemap" value="${i}" />
+        ${it.thumbnailUrl ? `<img src="${it.thumbnailUrl}" alt="" loading="lazy" />` : `<div class="ph"></div>`}
+        <span>${it.title.replace(/</g, "&lt;")}</span></label>`).join("");
+    grid.removeAttribute("aria-busy");
+    grid.addEventListener("change", (e) => { if (e.target.name === "basemap") useBasemap(items[+e.target.value]).catch(showBasemapError); });
+    let def = items.findIndex(i => i.id === CONFIG.defaultBasemapItemId);
+    if (def < 0) def = items.findIndex(i => CONFIG.defaultBasemapMatch.test(i.title || ""));
+    if (def < 0) def = 0;
+    grid.querySelector(`input[value="${def}"]`).checked = true;
+    await useBasemap(items[def]);
+  } catch (err) {
+    console.error(err);
+    showBasemapError(err);
+  }
+}
+function showBasemapError(err) {
+  $("bmGrid").innerHTML = `<div class="msg err" style="grid-column:1/-1">The MapMaker basemaps couldn't load (${(err && err.message) || err}). Check the connection and refresh.</div>`;
+  $("bmGrid").removeAttribute("aria-busy");
+}
+loadBasemaps();
+
+/* ---------- rendering ---------- */
+const delay = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Idle continuously for stableMs (debounced), or give up at timeoutMs.
+async function waitUntilStable(v, stableMs, timeoutMs) {
+  const start = Date.now(); let lastBusy = Date.now();
+  for (;;) {
+    if (v.updating || !v.stationary) lastBusy = Date.now();
+    else if (Date.now() - lastBusy >= stableMs) return true;
+    if (Date.now() - start > timeoutMs) return false;
+    await delay(80);
+  }
+}
+
+async function buildRenderView(L2) {
+  const host = $("renderHost");
+  host.innerHTML = `<div id="renderDiv" style="width:${L2.cssW}px;height:${L2.cssH}px"></div>`;
+  const m = new EsriMap({ basemap: map.basemap.clone() });
+  const rv = new MapView({ container: "renderDiv", map: m, spatialReference: view.spatialReference,
+                           ui: { components: [] }, constraints: { snapToZoom: false, rotationEnabled: false } });
+  await rv.when();
+  return rv;
+}
+
+async function captureSheet(rv, L2, ext) {
+  await rv.goTo(new Extent({ ...ext, spatialReference: rv.spatialReference }), { animate: false });
+  let ok = await waitUntilStable(rv, CONFIG.stableMs, CONFIG.sheetTimeoutMs);
+  if (!ok) { await delay(1500); ok = await waitUntilStable(rv, CONFIG.stableMs, CONFIG.sheetTimeoutMs); }
+  const shot = await rv.takeScreenshot({ format: "jpg", quality: 90, width: L2.outW, height: L2.outH });
+  return { dataUrl: shot.dataUrl, ok };
+}
+
+function setBusy(on) {
+  busy = on;
+  $("controls").disabled = on;
+  $("go").disabled = on;
+  $("goLabel").textContent = on ? "Building…" : "Generate poster PDF";
+  $("cancel").hidden = !on;
+  $("progress").classList.toggle("on", on || $("progress").classList.contains("on"));
+}
+function progress(pct, text) {
+  $("pfill").style.width = pct + "%";
+  $("pbar").setAttribute("aria-valuenow", String(Math.round(pct)));
+  $("ptext").textContent = text;
+}
+const say = (t) => { $("live").textContent = t; };
+const fmtTime = (ms) => { const s = Math.round(ms / 1000), m = Math.floor(s / 60); return m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`; };
+$("cancel").onclick = () => { cancelled = true; $("cancel").disabled = true; progress(+$("pbar").getAttribute("aria-valuenow"), "Stopping after this sheet…"); };
+
+async function generate() {
+  refresh();
+  if (!current || current.chk.errors.length || !activeBasemap) return;
+  const L2 = L, P = current.P, S = current.S;
+  cancelled = false; $("cancel").disabled = false;
+  setBusy(true); $("result").innerHTML = ""; $("msgs").innerHTML = "";
+  document.querySelectorAll(".cell").forEach(c => c.classList.remove("done", "doing"));
+  progress(0, "Getting ready…"); say(`Building a ${L2.sheets}-sheet poster.`);
+  let rv = null;
+  try {
+    // Small picture of the whole poster for the assembly guide
+    let preview = null;
+    try {
+      const pw = Math.min(1400, Math.round(FR.width * 2));
+      preview = (await view.takeScreenshot({ area: { x: FR.x, y: FR.y, width: FR.width, height: FR.height },
+                                             format: "jpg", quality: 85, width: pw, height: Math.round(pw * FR.height / FR.width) })).dataUrl;
+    } catch (e) { console.warn("Preview failed", e); }
+
+    rv = await buildRenderView(L2);
+    const { jsPDF } = window.jspdf;
+    const orientation = L2.sheet.w > L2.sheet.h ? "landscape" : "portrait";
+    const doc = new jsPDF({ orientation, unit: "mm", format: [L2.sheet.w, L2.sheet.h], compress: true });
+    PC.drawGuide(doc, L2, { title: activeTitle, preview, credits: activeCredits, scale: S });
+
+    const t0 = Date.now(), incomplete = [];
+    let n = 0;
+    for (let r = 0; r < L2.rows && !cancelled; r++) {
+      for (let c = 0; c < L2.cols && !cancelled; c++) {
+        const name = PC.sheetName(r, c), cell = $("cell-" + name);
+        cell && cell.classList.add("doing");
+        progress((n / L2.sheets) * 100, `Drawing sheet ${name} (${n + 1} of ${L2.sheets})` + (n ? ` · about ${fmtTime((Date.now() - t0) / n * (L2.sheets - n))} left` : ""));
+        const shot = await captureSheet(rv, L2, PC.tileExtent(L2, P, r, c));
+        if (!shot.ok) incomplete.push(name);
+        doc.addPage([L2.sheet.w, L2.sheet.h], orientation);
+        doc.addImage(shot.dataUrl, "JPEG", 0, 0, L2.sheet.w, L2.sheet.h, undefined, "FAST");
+        PC.decorateSheet(doc, L2, r, c);
+        if (r === L2.rows - 1 && c === L2.cols - 1) PC.drawSheetCredits(doc, L2, activeCredits ? `Basemap: ${activeTitle}. ${activeCredits}` : `Basemap: ${activeTitle}`);
+        n++;
+        cell && cell.classList.replace("doing", "done");
+        const pct = (n / L2.sheets) * 100;
+        if ([25, 50, 75].some(q => pct >= q && ((n - 1) / L2.sheets) * 100 < q)) say(`${Math.round(pct)} percent done.`);
+      }
+    }
+    if (cancelled) {
+      progress(0, "Cancelled. Nothing was saved.");
+      say("Cancelled.");
+      document.querySelectorAll(".cell").forEach(c => c.classList.remove("done", "doing"));
+      return;
+    }
+    progress(100, `Done: ${L2.sheets} sheets in ${fmtTime(Date.now() - t0)}.`);
+    const slug = (activeTitle || "map").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const fname = `poster-${slug}-${L2.cols}x${L2.rows}-${PC.PAPER[L2.paper].name.toLowerCase()}.pdf`;
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+    lastUrl = URL.createObjectURL(doc.output("blob"));
+    $("result").innerHTML = `<a href="${lastUrl}" download="${fname}">Download ${fname}</a> <span style="color:var(--muted)">(${L2.sheets + 1} pages; page 1 is the assembly guide)</span>`;
+    if (incomplete.length) {
+      $("msgs").innerHTML = `<div class="msg warn">Sheet${incomplete.length > 1 ? "s" : ""} ${incomplete.join(", ")} didn't finish loading map tiles in time and may have blank patches. Check ${incomplete.length > 1 ? "them" : "it"} before printing, or generate again.</div>`;
+    }
+    say(`Poster ready. ${incomplete.length ? incomplete.length + " sheets may be incomplete." : ""}`);
+    doc.save(fname);
+  } catch (err) {
+    console.error(err);
+    progress(0, "Something went wrong: " + ((err && err.message) || err));
+    say("The poster couldn't be made.");
+  } finally {
+    if (rv) { try { rv.map && rv.map.destroy(); } catch (e) {} try { rv.destroy(); } catch (e) {} }
+    $("renderHost").innerHTML = "";
+    setBusy(false);
+    refresh();
+  }
+}
+$("go").addEventListener("click", generate);
+</script>
+</body>
+</html>
