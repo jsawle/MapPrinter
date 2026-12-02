@@ -158,6 +158,7 @@
   .fatal { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); max-width: 420px; background: var(--card); color: var(--ink); border-radius: 12px; padding: 18px 20px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
   .fatal h2 { margin: 0 0 6px; font-family: var(--serif); }
 
+  .attrib { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 10px; background: rgba(255,253,248,.9); color: var(--ink-2); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .credit { position: absolute; right: 12px; bottom: 30px; background: rgba(255,253,248,.95); color: var(--ink-2); font-size: 11.5px; font-weight: 600; padding: 5px 9px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
 
   /* off-screen render surface */
@@ -342,6 +343,7 @@
     </div>
     <div class="maphint" id="maphint">Drag the map to frame your poster</div>
     <div class="credit">Created by Jason Sawle</div>
+    <div class="attrib" id="attrib">Powered by Esri</div>
   </section>
 </div>
 
@@ -355,6 +357,8 @@
       <thead><tr><th scope="col">Part</th><th scope="col">Version</th><th scope="col">What it does</th></tr></thead>
       <tbody id="verTable"></tbody>
     </table>
+    <strong style="font-size:13px">New in 2.0.1</strong>
+    <ul><li>Fixes the map not starting with ArcGIS Maps SDK 5.2; map credits now show along the bottom of the map.</li></ul>
     <strong style="font-size:13px">New in 2.0.0</strong>
     <ul>
       <li>Place names print at a readable size, whatever the print sharpness.</li>
@@ -377,7 +381,7 @@
 <script id="core">
 const PosterCore = (() => {
   const VERSIONS = {
-    app: "2.0.0",
+    app: "2.0.1",
     layout: "2.0",    // frame, sheet grid, scale maths
     renderer: "2.0",  // per-sheet capture, label scaling, retries
     pdf: "2.0"        // sheet marks, labels, credits, assembly guide
@@ -706,6 +710,7 @@ const PRESETS = [
 
 let busy = false, cancelled = false, lastUrl = null;
 let activeBasemap = null, activeTitle = "", activeCredits = "";
+let appReady = false;   // set once the view and frame exist
 
 /* ---------- versions in the UI ---------- */
 const V = PC.VERSIONS;
@@ -756,9 +761,83 @@ const view = new MapView({
   spatialReference: { wkid: 102100 },
   center: [0, 20], zoom: 2,
   constraints: { snapToZoom: false },
-  ui: { components: ["attribution"] }
+  ui: { components: [] }   // 5.x core-only has no built-in attribution widget; we draw our own
 });
-await view.when();
+
+/* ---------- basemaps ---------- */
+const stripTags = (s) => (new DOMParser().parseFromString(s || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
+
+async function basemapFromItem(item) {
+  if (item.type === "Web Map") return new Basemap({ portalItem: item });
+  const layer = await Layer.fromPortalItem({ portalItem: item });
+  return new Basemap({ baseLayers: [layer], title: item.title });
+}
+
+async function creditsFor(bm, item) {
+  const parts = [];
+  if (item && item.accessInformation) parts.push(stripTags(item.accessInformation));
+  try {
+    await bm.load();
+    const layers = [...bm.baseLayers.toArray(), ...bm.referenceLayers.toArray()];
+    await Promise.allSettled(layers.map(l => l.load()));
+    layers.forEach(l => {
+      if (l.copyright) parts.push(stripTags(l.copyright));
+      if (l.portalItem && l.portalItem.accessInformation) parts.push(stripTags(l.portalItem.accessInformation));
+    });
+  } catch (e) { /* credits are best effort */ }
+  return [...new Set(parts.filter(Boolean))].join("; ");
+}
+
+async function useBasemap(item) {
+  const bm = await basemapFromItem(item);
+  map.basemap = bm;
+  activeBasemap = bm; activeTitle = item.title;
+  showAttribution();
+  activeCredits = await creditsFor(bm, item);
+  showAttribution();
+  if (appReady) schedule();
+}
+
+async function loadBasemaps() {
+  const grid = $("bmGrid");
+  try {
+    const portal = new Portal(); await portal.load();
+    const groups = await portal.queryGroups({ query: `id:${CONFIG.basemapGroupId}` });
+    const group = groups.results[0];
+    if (!group) throw new Error("Basemap group not found or not public");
+    const res = await group.queryItems({ num: 100, sortField: "title", sortOrder: "asc" });
+    const items = res.results.filter(i => ["Web Map", "Vector Tile Service", "Map Service", "Image Service"].includes(i.type));
+    if (!items.length) throw new Error("No basemaps in the group");
+    grid.innerHTML = items.map((it, i) => `
+      <label class="bm-card"><input type="radio" name="basemap" value="${i}" />
+        ${it.thumbnailUrl ? `<img src="${it.thumbnailUrl}" alt="" loading="lazy" />` : `<div class="ph"></div>`}
+        <span>${it.title.replace(/</g, "&lt;")}</span></label>`).join("");
+    grid.removeAttribute("aria-busy");
+    grid.addEventListener("change", (e) => { if (e.target.name === "basemap") useBasemap(items[+e.target.value]).catch(showBasemapError); });
+    let def = items.findIndex(i => i.id === CONFIG.defaultBasemapItemId);
+    if (def < 0) def = items.findIndex(i => CONFIG.defaultBasemapMatch.test(i.title || ""));
+    if (def < 0) def = 0;
+    grid.querySelector(`input[value="${def}"]`).checked = true;
+    await useBasemap(items[def]);
+  } catch (err) {
+    console.error(err);
+    showBasemapError(err);
+    map.basemap = "osm";   // fallback so the view can still start
+  }
+}
+function showBasemapError(err) {
+  $("bmGrid").innerHTML = `<div class="msg err" style="grid-column:1/-1">The MapMaker basemaps couldn't load (${(err && err.message) || err}). Check the connection and refresh.</div>`;
+  $("bmGrid").removeAttribute("aria-busy");
+}
+function showAttribution() {
+  const t = "Powered by Esri" + (activeTitle ? ` · Basemap: ${activeTitle}` : "") + (activeCredits ? ` · ${activeCredits}` : "");
+  $("attrib").textContent = t; $("attrib").title = t;
+}
+const basemapsLoading = loadBasemaps();
+
+// A 5.x MapView isn't ready until its map has a basemap, so wait for the basemap load as well.
+const ready = await Promise.race([view.when().then(() => true), new Promise(r => setTimeout(() => r(false), 30000))]);
+if (!ready) { fatal("The map didn't start", "The basemap didn't load within 30 seconds. Check the connection, or whether your network blocks arcgis.com, then refresh."); throw new Error("view not ready"); }
 $("loading").remove();
 
 /* ---------- frame overlay ---------- */
@@ -819,7 +898,7 @@ function refresh() {
   }
 }
 let raf = 0;
-const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; refresh(); }); };
+function schedule() { if (appReady && !raf) raf = requestAnimationFrame(() => { raf = 0; refresh(); }); }
 
 function relayout() { L = PC.layout(settings()); drawFrame(); refresh(); }
 reactiveUtils.watch(() => [view.center, view.resolution, view.width, view.height], schedule);
@@ -856,71 +935,10 @@ $("presets").addEventListener("click", (e) => {
 });
 
 drawFrame();
+appReady = true;
 frameTo(...PRESETS[0].slice(1), false).catch(() => {});
+schedule();
 
-/* ---------- basemaps ---------- */
-const stripTags = (s) => (new DOMParser().parseFromString(s || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
-
-async function basemapFromItem(item) {
-  if (item.type === "Web Map") return new Basemap({ portalItem: item });
-  const layer = await Layer.fromPortalItem({ portalItem: item });
-  return new Basemap({ baseLayers: [layer], title: item.title });
-}
-
-async function creditsFor(bm, item) {
-  const parts = [];
-  if (item && item.accessInformation) parts.push(stripTags(item.accessInformation));
-  try {
-    await bm.load();
-    const layers = [...bm.baseLayers.toArray(), ...bm.referenceLayers.toArray()];
-    await Promise.allSettled(layers.map(l => l.load()));
-    layers.forEach(l => {
-      if (l.copyright) parts.push(stripTags(l.copyright));
-      if (l.portalItem && l.portalItem.accessInformation) parts.push(stripTags(l.portalItem.accessInformation));
-    });
-  } catch (e) { /* credits are best effort */ }
-  return [...new Set(parts.filter(Boolean))].join("; ");
-}
-
-async function useBasemap(item) {
-  const bm = await basemapFromItem(item);
-  map.basemap = bm;
-  activeBasemap = bm; activeTitle = item.title;
-  activeCredits = await creditsFor(bm, item);
-  schedule();
-}
-
-async function loadBasemaps() {
-  const grid = $("bmGrid");
-  try {
-    const portal = new Portal(); await portal.load();
-    const groups = await portal.queryGroups({ query: `id:${CONFIG.basemapGroupId}` });
-    const group = groups.results[0];
-    if (!group) throw new Error("Basemap group not found or not public");
-    const res = await group.queryItems({ num: 100, sortField: "title", sortOrder: "asc" });
-    const items = res.results.filter(i => ["Web Map", "Vector Tile Service", "Map Service", "Image Service"].includes(i.type));
-    if (!items.length) throw new Error("No basemaps in the group");
-    grid.innerHTML = items.map((it, i) => `
-      <label class="bm-card"><input type="radio" name="basemap" value="${i}" />
-        ${it.thumbnailUrl ? `<img src="${it.thumbnailUrl}" alt="" loading="lazy" />` : `<div class="ph"></div>`}
-        <span>${it.title.replace(/</g, "&lt;")}</span></label>`).join("");
-    grid.removeAttribute("aria-busy");
-    grid.addEventListener("change", (e) => { if (e.target.name === "basemap") useBasemap(items[+e.target.value]).catch(showBasemapError); });
-    let def = items.findIndex(i => i.id === CONFIG.defaultBasemapItemId);
-    if (def < 0) def = items.findIndex(i => CONFIG.defaultBasemapMatch.test(i.title || ""));
-    if (def < 0) def = 0;
-    grid.querySelector(`input[value="${def}"]`).checked = true;
-    await useBasemap(items[def]);
-  } catch (err) {
-    console.error(err);
-    showBasemapError(err);
-  }
-}
-function showBasemapError(err) {
-  $("bmGrid").innerHTML = `<div class="msg err" style="grid-column:1/-1">The MapMaker basemaps couldn't load (${(err && err.message) || err}). Check the connection and refresh.</div>`;
-  $("bmGrid").removeAttribute("aria-busy");
-}
-loadBasemaps();
 
 /* ---------- rendering ---------- */
 const delay = (ms) => new Promise(r => setTimeout(r, ms));
