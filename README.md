@@ -13,10 +13,10 @@ Print a giant wall or floor map from an ordinary classroom printer. Pick a MapMa
 ## Versions
 | Part | Version |
 |---|---|
-| App | 2.1.0 |
+| App | 2.1.1 |
 | Frame & layout | 2.0 |
 | Sheet renderer | 2.1 |
-| PDF assembly | 2.0 |
+| PDF assembly | 2.1 |
 
 Built on the ArcGIS Maps SDK for JavaScript 5.2 and jsPDF 4.2.1.
 

@@ -123,7 +123,7 @@
   #mapPane { grid-area: map; position: relative; overflow: hidden; background: #1c2530; }
   #viewDiv { position: absolute; inset: 0; }
   #viewDiv:focus-visible { outline: 3px solid var(--accent-light); outline-offset: -3px; }
-  #frame { position: absolute; pointer-events: none; border: 2px solid #fff; box-shadow: 0 0 0 200vmax rgba(14,20,28,.52), 0 0 0 1px rgba(0,0,0,.4) inset; transition: border-color .2s; }
+  #frame { position: absolute; pointer-events: none; border: 2px solid #fff; outline: 1.5px solid rgba(19,41,61,.85); box-shadow: 0 0 0 200vmax rgba(14,20,28,.52), 0 0 0 1.5px rgba(19,41,61,.85) inset; transition: border-color .2s; }
   #frame.bad { border-color: #ff6b5e; }
   #frame svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   #frame .corner { position: absolute; width: 18px; height: 18px; border: 4px solid var(--accent-light); }
@@ -132,7 +132,7 @@
   #frame .c-bl { left: -6px; bottom: -6px; border-right: 0; border-top: 0; }
   #frame .c-br { right: -6px; bottom: -6px; border-left: 0; border-top: 0; }
   .cell { position: absolute; display: grid; place-items: center; transition: background .25s; }
-  .cell b { font-size: 11px; font-weight: 800; color: var(--ink); background: rgba(255,255,255,.86); padding: 1px 6px; border-radius: 999px; letter-spacing: .3px; }
+  .cell b { font-size: 11px; font-weight: 800; color: var(--ink); background: rgba(255,255,255,.92); box-shadow: 0 0 0 1px rgba(19,41,61,.55); padding: 1px 6px; border-radius: 999px; letter-spacing: .3px; }
   .cell.small b { display: none; }
   .cell.doing { background: rgba(95,212,198,.40); animation: pulse 1s ease-in-out infinite alternate; }
   .cell.done { background: rgba(23,32,43,.28); }
@@ -357,6 +357,8 @@
       <thead><tr><th scope="col">Part</th><th scope="col">Version</th><th scope="col">What it does</th></tr></thead>
       <tbody id="verTable"></tbody>
     </table>
+    <strong style="font-size:13px">New in 2.1.1</strong>
+    <ul><li>The sheet grid, frame edge and sheet labels now show on white and light basemaps (on screen and in the PDF guide, PDF 2.1).</li></ul>
     <strong style="font-size:13px">New in 2.1.0</strong>
     <ul><li>New colour scheme (navy and teal), checked to meet WCAG AA contrast.</li></ul>
     <strong style="font-size:13px">New in 2.0.2</strong>
@@ -385,10 +387,10 @@
 <script id="core">
 const PosterCore = (() => {
   const VERSIONS = {
-    app: "2.1.0",
+    app: "2.1.1",
     layout: "2.0",    // frame, sheet grid, scale maths
     renderer: "2.1",  // per-sheet capture, label scaling, retries
-    pdf: "2.0"        // sheet marks, labels, credits, assembly guide
+    pdf: "2.1"        // sheet marks, labels, credits, assembly guide
   };
   const LIBS = { arcgis: "5.2", jspdf: "4.2.1" };
 
@@ -613,10 +615,13 @@ const PosterCore = (() => {
     const px = m, py = y + 2;
     doc.setFillColor(227, 233, 231); doc.rect(px, py, pw, ph, "F");
     if (info.preview) { try { doc.addImage(info.preview, "JPEG", px, py, pw, ph); } catch (e) { /* preview is optional */ } }
-    doc.setDrawColor(255, 255, 255); doc.setLineWidth(0.5);
     const { xs, ys } = seams(L);
-    xs.forEach(v => doc.line(px + v / L.posterW * pw, py, px + v / L.posterW * pw, py + ph));
-    ys.forEach(v => doc.line(px, py + v / L.posterH * ph, px + pw, py + v / L.posterH * ph));
+    const seamLines = () => {
+      xs.forEach(v => doc.line(px + v / L.posterW * pw, py, px + v / L.posterW * pw, py + ph));
+      ys.forEach(v => doc.line(px, py + v / L.posterH * ph, px + pw, py + v / L.posterH * ph));
+    };
+    doc.setDrawColor(...INK); doc.setLineWidth(1.1); seamLines();          // dark underlay shows on white maps
+    doc.setDrawColor(255, 255, 255); doc.setLineWidth(0.45); seamLines();  // white line shows on dark maps
     doc.setDrawColor(...INK); doc.setLineWidth(0.4); doc.rect(px, py, pw, ph);
     const cellList = cells(L);
     const minCell = Math.min(...cellList.map(k => Math.min(k.w * pw, k.h * ph)));
@@ -627,6 +632,8 @@ const PosterCore = (() => {
         const cx = px + (k.x + k.w / 2) * pw, cy = py + (k.y + k.h / 2) * ph;
         const tw = doc.getTextWidth(k.name), th = fs * 0.3528;
         pill(doc, cx - tw / 2 - 1.4, cy - th * 0.75 - 1, tw + 2.8, th + 1.6);
+        doc.setDrawColor(...INK); doc.setLineWidth(0.2);
+        doc.roundedRect(cx - tw / 2 - 1.4, cy - th * 0.75 - 1, tw + 2.8, th + 1.6, Math.min(1.6, (th + 1.6) / 2), Math.min(1.6, (th + 1.6) / 2), "S");
         doc.setTextColor(...INK); doc.text(k.name, cx, cy + th * 0.3, { align: "center" });
       });
     }
@@ -867,10 +874,10 @@ function drawFrame() {
   const { xs, ys } = PC.seams(L);
   $("gridSvg").setAttribute("viewBox", `0 0 ${L.posterW} ${L.posterH}`);
   $("gridSvg").setAttribute("preserveAspectRatio", "none");
-  $("gridSvg").innerHTML =
-    xs.map(x => `<line x1="${x}" y1="0" x2="${x}" y2="${L.posterH}" />`).join("") +
-    ys.map(y => `<line x1="0" y1="${y}" x2="${L.posterW}" y2="${y}" />`).join("");
-  $("gridSvg").querySelectorAll("line").forEach(l => { l.setAttribute("stroke", "rgba(255,255,255,.9)"); l.setAttribute("stroke-width", "1.5"); l.setAttribute("stroke-dasharray", "6 4"); l.setAttribute("vector-effect", "non-scaling-stroke"); });
+  // Each seam is a dark line with white dashes on top, so it shows on light and dark basemaps.
+  const seg = [...xs.map(x => [x, 0, x, L.posterH]), ...ys.map(y => [0, y, L.posterW, y])];
+  const line = (c, stroke, w, dash) => `<line x1="${c[0]}" y1="${c[1]}" x2="${c[2]}" y2="${c[3]}" stroke="${stroke}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ""} vector-effect="non-scaling-stroke" />`;
+  $("gridSvg").innerHTML = seg.map(c => line(c, "rgba(19,41,61,.85)", 3)).join("") + seg.map(c => line(c, "#ffffff", 1.5, "6 4")).join("");
   $("cells").innerHTML = PC.cells(L).map(k => {
     const small = k.w * FR.width < 34 || k.h * FR.height < 22;
     return `<div class="cell${small ? " small" : ""}" id="cell-${k.name}" style="left:${k.x * 100}%;top:${k.y * 100}%;width:${k.w * 100}%;height:${k.h * 100}%"><b>${k.name}</b></div>`;
