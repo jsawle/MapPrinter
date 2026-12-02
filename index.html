@@ -276,7 +276,7 @@
             <label><input type="radio" name="labels" value="3" /><span>Huge<small>×3</small></span></label>
           </div>
         </fieldset>
-        <p class="hint" style="margin-top:6px">Bigger names are easier to read from across a room, but each sheet shows less detail.</p>
+        <p class="hint" style="margin-top:6px">Bigger names are easier to read from across a room. The trade-off: each sheet shows less detail, and shaded terrain and land colours print coarser.</p>
         <details class="more">
           <summary>More print options</summary>
           <fieldset>
@@ -357,6 +357,8 @@
       <thead><tr><th scope="col">Part</th><th scope="col">Version</th><th scope="col">What it does</th></tr></thead>
       <tbody id="verTable"></tbody>
     </table>
+    <strong style="font-size:13px">New in 2.0.2</strong>
+    <ul><li>Renderer 2.1: each print run uses its own copy of the basemap, so a second run (or switching basemaps afterwards) can't stall.</li></ul>
     <strong style="font-size:13px">New in 2.0.1</strong>
     <ul><li>Fixes the map not starting with ArcGIS Maps SDK 5.2; map credits now show along the bottom of the map.</li></ul>
     <strong style="font-size:13px">New in 2.0.0</strong>
@@ -381,9 +383,9 @@
 <script id="core">
 const PosterCore = (() => {
   const VERSIONS = {
-    app: "2.0.1",
+    app: "2.0.2",
     layout: "2.0",    // frame, sheet grid, scale maths
-    renderer: "2.0",  // per-sheet capture, label scaling, retries
+    renderer: "2.1",  // per-sheet capture, label scaling, retries
     pdf: "2.0"        // sheet marks, labels, credits, assembly guide
   };
   const LIBS = { arcgis: "5.2", jspdf: "4.2.1" };
@@ -710,7 +712,8 @@ const PRESETS = [
 
 let busy = false, cancelled = false, lastUrl = null;
 let activeBasemap = null, activeTitle = "", activeCredits = "";
-let appReady = false;   // set once the view and frame exist
+let appReady = false;
+let activeItem = null;   // set once the view and frame exist
 
 /* ---------- versions in the UI ---------- */
 const V = PC.VERSIONS;
@@ -767,9 +770,12 @@ const view = new MapView({
 /* ---------- basemaps ---------- */
 const stripTags = (s) => (new DOMParser().parseFromString(s || "", "text/html").body.textContent || "").replace(/\s+/g, " ").trim();
 
+// Always build from the item id, so every view gets its own PortalItem.
+// (Destroying a view destroys its map and that map's portal item; a shared
+// item then leaves the next view that uses it unable to start.)
 async function basemapFromItem(item) {
-  if (item.type === "Web Map") return new Basemap({ portalItem: item });
-  const layer = await Layer.fromPortalItem({ portalItem: item });
+  if (item.type === "Web Map") return new Basemap({ portalItem: { id: item.id } });
+  const layer = await Layer.fromPortalItem({ portalItem: { id: item.id } });
   return new Basemap({ baseLayers: [layer], title: item.title });
 }
 
@@ -791,7 +797,7 @@ async function creditsFor(bm, item) {
 async function useBasemap(item) {
   const bm = await basemapFromItem(item);
   map.basemap = bm;
-  activeBasemap = bm; activeTitle = item.title;
+  activeBasemap = bm; activeItem = item; activeTitle = item.title;
   showAttribution();
   activeCredits = await creditsFor(bm, item);
   showAttribution();
@@ -957,7 +963,7 @@ async function waitUntilStable(v, stableMs, timeoutMs) {
 async function buildRenderView(L2) {
   const host = $("renderHost");
   host.innerHTML = `<div id="renderDiv" style="width:${L2.cssW}px;height:${L2.cssH}px"></div>`;
-  const m = new EsriMap({ basemap: map.basemap.clone() });
+  const m = new EsriMap({ basemap: await basemapFromItem(activeItem) });   // fresh copy, safe to destroy
   const rv = new MapView({ container: "renderDiv", map: m, spatialReference: view.spatialReference,
                            ui: { components: [] }, constraints: { snapToZoom: false, rotationEnabled: false } });
   await rv.when();
@@ -1054,7 +1060,7 @@ async function generate() {
     progress(0, "Something went wrong: " + ((err && err.message) || err));
     say("The poster couldn't be made.");
   } finally {
-    if (rv) { try { rv.map && rv.map.destroy(); } catch (e) {} try { rv.destroy(); } catch (e) {} }
+    if (rv) { try { rv.destroy(); } catch (e) {} }   // also destroys its own fresh map
     $("renderHost").innerHTML = "";
     setBusy(false);
     refresh();
