@@ -13,8 +13,8 @@ Print a giant wall or floor map from an ordinary classroom printer. Pick a MapMa
 ## Versions
 | Part | Version |
 |---|---|
-| App | 2.1.1 |
-| Frame & layout | 2.0 |
+| App | 2.1.2 |
+| Frame & layout | 2.1 |
 | Sheet renderer | 2.1 |
 | PDF assembly | 2.1 |
 
