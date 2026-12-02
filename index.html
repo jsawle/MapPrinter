@@ -357,6 +357,8 @@
       <thead><tr><th scope="col">Part</th><th scope="col">Version</th><th scope="col">What it does</th></tr></thead>
       <tbody id="verTable"></tbody>
     </table>
+    <strong style="font-size:13px">New in 2.1.2</strong>
+    <ul><li>Layout 2.1: the frame can no longer be wider than one world. The World view fits it, zooming out stops there, and adding sheets zooms in to fit, so the "shows more than one world" message no longer appears at start-up.</li></ul>
     <strong style="font-size:13px">New in 2.1.1</strong>
     <ul><li>The sheet grid, frame edge and sheet labels now show on white and light basemaps (on screen and in the PDF guide, PDF 2.1).</li></ul>
     <strong style="font-size:13px">New in 2.1.0</strong>
@@ -387,8 +389,8 @@
 <script id="core">
 const PosterCore = (() => {
   const VERSIONS = {
-    app: "2.1.1",
-    layout: "2.0",    // frame, sheet grid, scale maths
+    app: "2.1.2",
+    layout: "2.1",    // frame, sheet grid, scale maths
     renderer: "2.1",  // per-sheet capture, label scaling, retries
     pdf: "2.1"        // sheet marks, labels, credits, assembly guide
   };
@@ -882,6 +884,7 @@ function drawFrame() {
     const small = k.w * FR.width < 34 || k.h * FR.height < 22;
     return `<div class="cell${small ? " small" : ""}" id="cell-${k.name}" style="left:${k.x * 100}%;top:${k.y * 100}%;width:${k.w * 100}%;height:${k.h * 100}%"><b>${k.name}</b></div>`;
   }).join("");
+  applyWorldLimit();
 }
 
 // Map extent under the frame, from the view centre and resolution (continuous across the date line)
@@ -934,14 +937,34 @@ $("zout").onclick = () => view.goTo({ zoom: view.zoom - 1 });
 const hideHint = () => $("maphint").classList.add("hide");
 reactiveUtils.whenOnce(() => view.interacting).then(hideHint);
 
+// The frame may never be wider than one world, or places would print twice.
+const maxFrameRes = () => PC.WORLD_W * 0.995 / FR.width;          // map metres per px at that limit
+const scaleFor = (res) => res * 96 / 0.0254;
+
+// Keep the user from zooming out past one world, and pull the view back in if a
+// layout change (more sheets, wider window) has pushed the frame past it.
+function applyWorldLimit() {
+  if (!appReady || !view.ready || !view.center) return;
+  const maxRes = maxFrameRes();
+  try { view.constraints.minScale = scaleFor(maxRes); } catch (e) { /* the stationary check below still applies */ }
+  if (view.resolution <= maxRes * 1.0005) return;
+  const res = view.resolution, c = view.center;
+  const fcx = FR.x + FR.width / 2 - view.width / 2, fcy = FR.y + FR.height / 2 - view.height / 2;
+  const mx = c.x + fcx * res, my = c.y - fcy * res;                // map point under the frame centre stays put
+  view.goTo({ target: new Point({ x: mx - fcx * maxRes, y: my + fcy * maxRes, spatialReference: view.spatialReference }),
+              scale: scaleFor(maxRes) }, { animate: false }).catch(() => {});
+}
+reactiveUtils.watch(() => view.stationary, (st) => { if (st) applyWorldLimit(); });
+
 function frameTo(lonMin, latMin, lonMax, latMax, animate = true) {
   const xmin = PC.xFromLon(lonMin), xmax = PC.xFromLon(lonMax), ymin = PC.yFromLat(latMin), ymax = PC.yFromLat(latMax);
-  const res = Math.max((xmax - xmin) / FR.width, (ymax - ymin) / FR.height);
+  // Fit the area in the frame, but never wider than one world (wide posters lose a little of the poles instead).
+  const res = Math.min(Math.max((xmax - xmin) / FR.width, (ymax - ymin) / FR.height), maxFrameRes());
   const fcx = FR.x + FR.width / 2, fcy = FR.y + FR.height / 2;
   const cx = (xmin + xmax) / 2 - (fcx - view.width / 2) * res;
   const cy = (ymin + ymax) / 2 + (fcy - view.height / 2) * res;
   return view.goTo({ target: new Point({ x: cx, y: cy, spatialReference: view.spatialReference }),
-                     scale: res * 96 / 0.0254 }, { animate });
+                     scale: scaleFor(res) }, { animate });
 }
 $("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="chip" data-i="${i}">${p[0]}</button>`).join("");
 $("presets").addEventListener("click", (e) => {
